@@ -8,24 +8,26 @@ const fs = require('fs');
 const Module = require('module');
 
 // Point lib/favorites.js's persistence at a throwaway dir so this test never
-// touches the real repo's data/favorites.json.
+// touches the real repo's data/favorites.json. Seed the obsolete two-tab
+// format to verify startup discards only the retired spread favorites.
 const tmpDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-favorites-test-'));
 process.env.RAILWAY_VOLUME_MOUNT_PATH = tmpDataDir;
+fs.writeFileSync(path.join(tmpDataDir, 'favorites.json'), JSON.stringify({ funding: ['KEEP'], spread: ['OLD_SPREAD_ONLY'] }));
 
 const marketcap = require(path.join(__dirname, '..', 'lib', 'marketcap.js'));
 const favorites = require(path.join(__dirname, '..', 'lib', 'favorites.js'));
 
-// Favorite a coin *before* it's ever seen by the cache — mirrors a user
-// starring a coin that's currently unremarkable. Uses the spread tab's list
-// specifically, to prove lib/cache.js force-monitors off the union of both
-// tabs' favorites (hasAny), not just the funding tab's.
-favorites.add('spread', 'ZZZ');
-if (!favorites.has('spread', 'zzz')) throw new Error('FAIL: favorites.has should be case-insensitive');
-if (favorites.has('funding', 'ZZZ')) throw new Error('FAIL: favoriting on the spread tab should not mark it on the funding tab');
-if (!favorites.hasAny('ZZZ')) throw new Error('FAIL: hasAny should see a spread-tab favorite');
-if (JSON.parse(fs.readFileSync(path.join(tmpDataDir, 'favorites.json'), 'utf8')).spread[0] !== 'ZZZ') {
-  throw new Error('FAIL: favorites.add should persist to disk immediately');
+const migratedFavorites = JSON.parse(fs.readFileSync(path.join(tmpDataDir, 'favorites.json'), 'utf8'));
+if (migratedFavorites.funding[0] !== 'KEEP' || Object.prototype.hasOwnProperty.call(migratedFavorites, 'spread')) {
+  throw new Error('FAIL: startup should preserve funding favorites and delete retired spread favorites');
 }
+
+// Favorite a coin before it has been seen by the cache, mirroring a user
+// starring a currently unremarkable funding market.
+favorites.add('funding', 'ZZZ');
+if (!favorites.has('funding', 'zzz')) throw new Error('FAIL: favorites.has should be case-insensitive');
+if (!favorites.hasAny('ZZZ')) throw new Error('FAIL: hasAny should see a funding favorite');
+if (favorites.has('spread', 'OLD_SPREAD_ONLY')) throw new Error('FAIL: retired spread favorites should not load');
 
 const HOUR = 60 * 60 * 1000;
 const now = Date.now();
@@ -103,7 +105,7 @@ const cache = require(path.join(__dirname, '..', 'lib', 'cache.js'));
   }
 
   // --- Unfavorite: the next refresh should stop force-including it ---
-  favorites.remove('spread', 'ZZZ');
+  favorites.remove('funding', 'ZZZ');
   fetchedHistoryFor.clear();
   await cache.refresh({ force: true });
   const state2 = cache.getState();
