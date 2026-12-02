@@ -427,7 +427,7 @@ document.querySelectorAll('#table th[data-key]').forEach((th) => {
 // Filter presets for the funding ("Спот + шорт") tab — "medium" matches the
 // inputs' own HTML defaults, so it's also what a fresh page load starts on.
 const FILTER_PRESETS = {
-  light: { minAvgApr: 30, minPositiveRatio: 90, minDays: 30, maxRank: 1500, minOi: 1000, noNegatives: false, onlyMatch: true },
+  light: { minAvgApr: 30, minPositiveRatio: 90, minDays: 7, maxRank: 1500, minOi: '', noNegatives: false, onlyMatch: true },
   medium: { minAvgApr: 50, minPositiveRatio: 70, minDays: 15, maxRank: 500, minOi: '', noNegatives: false, onlyMatch: true },
   hard: { minAvgApr: 50, minPositiveRatio: 90, minDays: 30, maxRank: 300, minOi: 300, noNegatives: false, onlyMatch: true },
 };
