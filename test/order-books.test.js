@@ -17,7 +17,78 @@ function response(data) {
 
 async function main() {
   let futuresBids = [['100', '1'], ['90', '1']];
+  let paradexUrl = '';
+  let pacificaUrl = '';
+  let orderlyUrl = '';
+  let blofinFuturesUrl = '';
+  let blofinSpotUrl = '';
+  let xtFuturesUrl = '';
+  let xtSpotUrl = '';
   global.fetch = async (url) => {
+    if (String(url).includes('sapi.xt.com/v4/public/depth')) {
+      xtSpotUrl = String(url);
+      return response({ rc: 0, result: { bids: [['89', '2']], asks: [['90', '2'], ['99', '2']] } });
+    }
+    if (String(url).includes('/cg/orderbook?')) {
+      xtFuturesUrl = String(url);
+      return response({ ticker_id: 'BTC-USDT', bids: [['100', '1'], ['90', '1']], asks: [['101', '1']] });
+    }
+    if (String(url).includes('/api/v1/spot/market/books?instType=SPOT')) {
+      blofinSpotUrl = String(url);
+      return response({ code: '0', data: [{ bids: [['89', '1']], asks: [['90', '1'], ['99', '1']] }] });
+    }
+    if (String(url).includes('/api/v1/market/books?instId=')) {
+      blofinFuturesUrl = String(url);
+      return response({ code: '0', data: [{ bids: [['100', '100'], ['90', '100']], asks: [['101', '100']] }] });
+    }
+    if (String(url).includes('/api/v1/market/instruments?instId=')) {
+      return response({ code: '0', data: [{ instId: 'BTC-USDT', contractType: 'linear', quoteCurrency: 'USDT', contractValue: '0.01' }] });
+    }
+    if (String(url).includes('/api/v1/book?symbol=')) {
+      pacificaUrl = String(url);
+      return response({
+        success: true,
+        data: {
+          s: 'BTC',
+          l: [
+            [{ p: '100', a: '1', n: 1 }, { p: '90', a: '1', n: 1 }],
+            [{ p: '101', a: '2', n: 1 }],
+          ],
+          t: 1795435200000,
+        },
+        error: null,
+        code: null,
+      });
+    }
+    if (String(url).includes('api.prod.paradex.trade/v1/orderbook/')) {
+      paradexUrl = String(url);
+      return response({
+        market: 'BTC-USD-PERP',
+        last_updated_at: 1795435200000,
+        seq_no: 123,
+        bids: [['100', '1'], ['90', '1']],
+        asks: [['101', '1']],
+      });
+    }
+    if (String(url).includes('api.orderly.org/v1/orderbook/')) {
+      orderlyUrl = String(url);
+      return response({
+        success: true,
+        data: { symbol: 'PERP_BTC_USDC', bids: [['100', '1'], ['90', '1']], asks: [['101', '1']] },
+      });
+    }
+    if (String(url).includes('/metadata/v2/stats')) {
+      return response({ listings: [{
+        ticker: 'BTC-PERP',
+        contract_type: 'perpetual',
+        quotes: {
+          updated_at: '2026-11-23T10:00:00Z',
+          size_1k: { bid: '99', ask: '101' },
+          size_100k: { bid: '97', ask: '103' },
+          size_1m: { bid: '95', ask: '105' },
+        },
+      }] });
+    }
     if (String(url).includes('/fapi/v1/depth')) {
       return response({ bids: futuresBids, asks: [['101', '1']] });
     }
@@ -198,6 +269,100 @@ async function main() {
     closeTo(result.futuresAveragePrice, 95, `${futuresExchange} leaves BTC prices unscaled`);
     assert(result.futuresComplete, `${futuresExchange} covers the requested short size`);
   }
+
+  const variational = await checkOrderBook({
+    futuresExchange: 'variational',
+    futuresSymbol: 'BTC-PERP',
+    spotExchangeId: 'mexc',
+    base: 'BTC',
+    quote: 'USDT',
+    sizeUsdt: 5_000,
+  });
+  closeTo(variational.futuresAveragePrice, 97, 'Variational selects the quote tier covering the requested size');
+  assert(variational.futuresComplete, 'Variational indicative quote covers the requested short size');
+  assert(variational.futuresPricingMode === 'indicative-rfq', 'Variational quote is identified as indicative RFQ pricing');
+  assert(variational.futuresQuoteTier === 'size_100k', 'Variational response records the selected size tier');
+  assert(variational.futuresQuoteUpdatedAt === '2026-11-23T10:00:00Z', 'Variational response keeps quote freshness metadata');
+
+  let unsupportedVariationalSize = false;
+  try {
+    await checkOrderBook({
+      futuresExchange: 'variational',
+      futuresSymbol: 'BTC-PERP',
+      spotExchangeId: 'mexc',
+      base: 'BTC',
+      quote: 'USDT',
+      sizeUsdt: 2_000_000,
+    });
+  } catch (err) {
+    unsupportedVariationalSize = /котировку подходящего размера/.test(err.message);
+  }
+  assert(unsupportedVariationalSize, 'Variational rejects amounts larger than its published quote tiers');
+
+  const paradex = await checkOrderBook({
+    futuresExchange: 'paradex',
+    futuresSymbol: 'BTC-USD-PERP',
+    spotExchangeId: 'mexc',
+    base: 'BTC',
+    quote: 'USDT',
+    sizeUsdt: 190,
+  });
+  closeTo(paradex.futuresAveragePrice, 95, 'Paradex parses public bid levels and calculates the short average');
+  assert(paradex.futuresComplete, 'Paradex book covers the requested short size');
+  assert(paradexUrl.includes('/v1/orderbook/BTC-USD-PERP?depth=100'), 'Paradex requests the public orderbook snapshot with depth');
+
+  const pacifica = await checkOrderBook({
+    futuresExchange: 'pacifica',
+    futuresSymbol: 'BTC',
+    spotExchangeId: 'mexc',
+    base: 'BTC',
+    quote: 'USDT',
+    sizeUsdt: 190,
+  });
+  closeTo(pacifica.futuresAveragePrice, 95, 'Pacifica maps its p/a fields to price and size for the short average');
+  assert(pacifica.futuresComplete, 'Pacifica book covers the requested short size');
+  assert(pacificaUrl.includes('/api/v1/book?symbol=BTC'), 'Pacifica requests the public book endpoint using its bare ticker');
+
+  const orderly = await checkOrderBook({
+    futuresExchange: 'orderly',
+    futuresSymbol: 'BTC',
+    spotExchangeId: 'mexc',
+    base: 'BTC',
+    quote: 'USDT',
+    sizeUsdt: 190,
+  });
+  closeTo(orderly.futuresAveragePrice, 95, 'Orderly parses public bid levels and calculates the short average');
+  assert(orderly.futuresComplete, 'Orderly book covers the requested short size');
+  assert(orderlyUrl.includes('/v1/orderbook/PERP_BTC_USDC?max_level=100'), 'Orderly requests the public orderbook snapshot using its full perpetual symbol');
+
+  const blofinBook = await checkOrderBook({
+    futuresExchange: 'blofin',
+    futuresSymbol: 'BTC-USDT',
+    spotExchangeId: 'blofin',
+    base: 'BTC',
+    quote: 'USDT',
+    sizeUsdt: 190,
+  });
+  closeTo(blofinBook.baseQuantity, 2, 'BloFin converts linear futures contract counts into base-asset quantity');
+  closeTo(blofinBook.futuresAveragePrice, 95, 'BloFin computes the futures short average from bids');
+  closeTo(blofinBook.spotAveragePrice, 94.5, 'BloFin parses spot asks and computes the average purchase price');
+  assert(blofinBook.futuresComplete && blofinBook.spotComplete, 'BloFin books fully cover the requested amount');
+  assert(blofinFuturesUrl.includes('/market/books?instId=BTC-USDT&size=100'), 'BloFin futures check requests 100 book levels');
+  assert(blofinSpotUrl.includes('/spot/market/books?instType=SPOT&instId=BTC-USDT&size=100'), 'BloFin spot check requests public spot depth');
+
+  const xtBook = await checkOrderBook({
+    futuresExchange: 'xt',
+    futuresSymbol: 'BTC_USDT',
+    spotExchangeId: 'xt',
+    base: 'BTC',
+    quote: 'USDT',
+    sizeUsdt: 190,
+  });
+  closeTo(xtBook.futuresAveragePrice, 95, 'XT.COM maps public futures depth into short fills');
+  closeTo(xtBook.spotAveragePrice, 90, 'XT.COM maps public spot asks into purchase fills');
+  assert(xtBook.futuresComplete && xtBook.spotComplete, 'XT.COM spot and futures books cover the requested amount');
+  assert(xtFuturesUrl.includes('symbol=btc-usdt&level=200'), 'XT.COM requests its public futures order book');
+  assert(xtSpotUrl.includes('symbol=btc_usdt&limit=100'), 'XT.COM requests its public spot order book');
 
   console.log('ALL PASS');
 }

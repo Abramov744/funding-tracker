@@ -1,6 +1,5 @@
 const assert = require('node:assert/strict');
 const { byId } = require('../lib/exchanges');
-const toobit = require('../lib/exchanges/toobit');
 const { splitSymbol } = require('../lib/metrics');
 const { checkOrderBook, SPOT_VENUES } = require('../lib/orderBooks');
 
@@ -60,6 +59,7 @@ global.fetch = async (input) => {
 };
 
 (async () => {
+  const toobit = byId.get('toobit');
   const current = await toobit.fetchCurrent();
   assert.deepEqual(current, [{
     exchange: 'toobit', symbol, fundingRate: 0.0008, intervalHours: 8,
@@ -74,12 +74,14 @@ global.fetch = async (input) => {
   assert.equal(history[0].intervalHours, 1);
   assert.equal(await toobit.fetchOpenInterest(symbol, 10), 125);
 
-  assert.equal(byId.has('toobit'), false);
-  assert.equal(SPOT_VENUES.some((venue) => venue.id === 'toobit'), false);
-  await assert.rejects(checkOrderBook({
+  assert.ok(SPOT_VENUES.some((venue) => venue.id === 'toobit'));
+  const book = await checkOrderBook({
     futuresExchange: 'toobit', futuresSymbol: symbol, spotExchangeId: 'toobit',
     base: 'PEPE', quote: 'USDT', sizeUsdt: 14,
-  }), /публичный стакан пока не подключён|проверка стакана пока не поддерживается/);
+  });
+  assert.equal(book.baseQuantity, 1500);
+  assert.equal(book.spotFilledQuantity, 1500);
+  assert.ok(book.spotComplete && book.futuresComplete);
   console.log('ALL PASS');
 })().catch((error) => {
   console.error(error);

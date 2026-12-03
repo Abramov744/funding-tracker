@@ -282,34 +282,6 @@ button:disabled:hover { opacity: 0.55; }
   font-size: 13px;
 }
 
-.tab-bar {
-  display: flex;
-  gap: 4px;
-  margin-bottom: 12px;
-  border-bottom: 1px solid var(--border);
-}
-
-.tab-btn {
-  background: none;
-  border: none;
-  border-bottom: 2px solid transparent;
-  color: var(--muted);
-  font-family: inherit;
-  font-size: 14px;
-  font-weight: 600;
-  padding: 10px 4px;
-  margin-right: 20px;
-  cursor: pointer;
-  border-radius: 0;
-}
-
-.tab-btn:hover { color: var(--text); opacity: 1; }
-
-.tab-btn.active {
-  color: var(--accent);
-  border-bottom-color: var(--accent);
-}
-
 table {
   width: 100%;
   border-collapse: collapse;
@@ -504,27 +476,6 @@ footer {
   font-size: 13px;
 }
 
-.spread-chart-legend {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 16px;
-  margin: -8px 0 16px;
-  font-size: 13px;
-}
-
-.spread-chart-legend span {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.spread-chart-legend .dot {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  flex: none;
-}
-
 .chart-price-row {
   display: flex;
   align-items: baseline;
@@ -605,23 +556,6 @@ footer {
   align-items: baseline;
   flex-wrap: wrap;
   gap: 8px;
-}
-
-.spread-price-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 20px;
-  background: #0c0e12;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 10px 14px;
-  margin-bottom: 16px;
-}
-
-.spread-price-item {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
 }
 
 .chart-price-label {
@@ -791,6 +725,13 @@ footer {
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--panel);
+}
+
+.orderbook-mode-note {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
 }
 
 .orderbook-pnl-note {
