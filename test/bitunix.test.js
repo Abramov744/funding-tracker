@@ -27,6 +27,6 @@ function response(data) { return { ok: true, async json() { return { code: 0, ms
   assert(historyUrl.includes('limit=200'), 'respect Bitunix 200-row history cap');
   assert(bounded.length === 2, 'return valid records after capping');
   const { byId } = require('../lib/exchanges');
-  assert(byId.get('bitunix') === bitunix, 'register Bitunix in scanner');
+  assert(!byId.has('bitunix'), 'keep Bitunix adapter out of the active scanner registry');
   console.log('ALL PASS');
 })().catch((err) => { console.error(err); process.exit(1); });

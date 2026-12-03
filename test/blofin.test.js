@@ -14,6 +14,7 @@ require.cache[cryptoassetsPath] = {
 };
 
 const blofin = require(path.join(__dirname, '..', 'lib', 'exchanges', 'blofin.js'));
+const { byId } = require(path.join(__dirname, '..', 'lib', 'exchanges'));
 
 function assert(condition, message) {
   if (!condition) throw new Error(`FAIL: ${message}`);
@@ -93,6 +94,7 @@ function response(data) {
   const paged = await blofin.fetchHistory('BTC-USDC', 101);
   assert(paged.length === 101 && paged[0].time === now - 100_000, 'page through older funding settlements to fill the requested history window');
   assert(pagedHistoryRequests === 2, 'fetch the next history page when the first page reaches 100 rows');
+  assert(!byId.has('blofin'), 'keep BloFin adapter out of the active scanner registry');
   console.log('ALL PASS');
 })().catch((err) => {
   console.error(err.message || err);

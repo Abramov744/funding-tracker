@@ -39,6 +39,6 @@ function response(body) { return { ok: true, async json() { return body; } }; }
   assert(history[0].time === 1000 && history[history.length - 1].time === 110000, 'return history in chronological order');
   assert(historyUrls.length === 2 && historyUrls[0].includes('symbol=btc_usdt') && historyUrls[1].includes('id=11'), 'paginate from the oldest record id');
   const { byId } = require('../lib/exchanges');
-  assert(byId.get('xt') === xt, 'register XT.COM in scanner');
+  assert(!byId.has('xt'), 'keep XT.COM adapter out of the active scanner registry');
   console.log('ALL PASS');
 })().catch((err) => { console.error(err); process.exit(1); });

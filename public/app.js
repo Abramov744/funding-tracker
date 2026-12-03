@@ -1,6 +1,8 @@
 // Favorites are keyed by base asset (e.g. "BTC"), not by exchange+symbol — the
 // same coin usually shows up as several rows (one per exchange/leg), and
-// starring it once should mark all of them. Stored
+// starring it once should mark all of them on that tab. Kept as a separate
+// list per tab (funding/spread) — starring a coin for the spot+short table
+// isn't meant to also mark it on the futures-futures table. Stored
 // server-side (see /api/favorites) rather than in localStorage: the backend
 // uses these same lists to force-monitor a coin on every refresh regardless
 // of its current rate, so they have to be shared with the server, not just
@@ -8,11 +10,14 @@
 async function loadFavorites() {
   try {
     const res = await fetch('/api/favorites');
-    if (!res.ok) return new Set();
+    if (!res.ok) return { funding: new Set(), spread: new Set() };
     const data = await res.json();
-    return new Set(Array.isArray(data.funding) ? data.funding : []);
+    return {
+      funding: new Set(Array.isArray(data.funding) ? data.funding : []),
+      spread: new Set(Array.isArray(data.spread) ? data.spread : []),
+    };
   } catch {
-    return new Set();
+    return { funding: new Set(), spread: new Set() };
   }
 }
 
@@ -35,6 +40,7 @@ async function removeFavorite(tab, baseAsset) {
 
 const state = {
   rows: [],
+  spreadRows: [],
   updatedAt: null,
   refreshing: false,
   // Optimistic until the first response says otherwise — see rowMatchesStrategy's
@@ -43,8 +49,12 @@ const state = {
   marketCapRankAvailable: true,
   sortKey: 'avgAprPct',
   sortDir: 'desc',
+  spreadSortKey: 'avgAprPct',
+  spreadSortDir: 'desc',
   favorites: new Set(),
+  spreadFavorites: new Set(),
   showFavoritesOnly: false,
+  activeTab: 'funding',
 
   // Popup's raw settlement history + the window (in days) currently selected
   // for the "Средний APR" stat — kept client-side so switching 1Д/7Д/15Д/30Д
@@ -98,13 +108,11 @@ const els = {
   orderBookStatus: document.getElementById('orderBookStatus'),
   orderBookResult: document.getElementById('orderBookResult'),
   orderBookFuturesExchange: document.getElementById('orderBookFuturesExchange'),
-  orderBookFuturesPriceLabel: document.getElementById('orderBookFuturesPriceLabel'),
   orderBookFuturesPrice: document.getElementById('orderBookFuturesPrice'),
   orderBookSpotExchange: document.getElementById('orderBookSpotExchange'),
   orderBookSpotPrice: document.getElementById('orderBookSpotPrice'),
   orderBookPnl: document.getElementById('orderBookPnl'),
   orderBookPnlNote: document.getElementById('orderBookPnlNote'),
-  orderBookModeNote: document.getElementById('orderBookModeNote'),
   mobileSortKey: document.getElementById('mobileSortKey'),
   mobileSortDir: document.getElementById('mobileSortDir'),
   favToggle: document.getElementById('favToggle'),
@@ -118,6 +126,39 @@ const els = {
   exDropdownPanel: document.getElementById('exDropdownPanel'),
   exDropdownLabel: document.getElementById('exDropdownLabel'),
 
+  // --- Futures-futures spread tab ---
+  fundingTabBtn: document.getElementById('fundingTabBtn'),
+  spreadTabBtn: document.getElementById('spreadTabBtn'),
+  fundingTabPanel: document.getElementById('fundingTabPanel'),
+  spreadTabPanel: document.getElementById('spreadTabPanel'),
+  spreadTbody: document.getElementById('spreadTbody'),
+  spreadTable: document.getElementById('spreadTable'),
+  spreadEmptyState: document.getElementById('spreadEmptyState'),
+  spreadErrorBanner: document.getElementById('spreadErrorBanner'),
+  spreadMobileSortKey: document.getElementById('spreadMobileSortKey'),
+  spreadMobileSortDir: document.getElementById('spreadMobileSortDir'),
+  spreadFiltersDropdown: document.getElementById('spreadFiltersDropdown'),
+  spreadFiltersDropdownToggle: document.getElementById('spreadFiltersDropdownToggle'),
+  spreadFiltersDropdownPanel: document.getElementById('spreadFiltersDropdownPanel'),
+  spreadMinAvgApr: document.getElementById('spreadMinAvgApr'),
+  spreadMinPositiveRatio: document.getElementById('spreadMinPositiveRatio'),
+  spreadMinDays: document.getElementById('spreadMinDays'),
+  spreadMaxRank: document.getElementById('spreadMaxRank'),
+  spreadMinOi: document.getElementById('spreadMinOi'),
+  spreadNoNegatives: document.getElementById('spreadNoNegatives'),
+
+  // --- Spread pair funding-history chart popup ---
+  spreadChartOverlay: document.getElementById('spreadChartOverlay'),
+  spreadChartClose: document.getElementById('spreadChartClose'),
+  spreadChartTitle: document.getElementById('spreadChartTitle'),
+  spreadChartSubtitle: document.getElementById('spreadChartSubtitle'),
+  spreadChartLegend: document.getElementById('spreadChartLegend'),
+  spreadChartShortPrice: document.getElementById('spreadChartShortPrice'),
+  spreadChartLongPrice: document.getElementById('spreadChartLongPrice'),
+  spreadChartPriceSpread: document.getElementById('spreadChartPriceSpread'),
+  spreadChartBody: document.getElementById('spreadChartBody'),
+  spreadChartCanvas: document.getElementById('spreadChartCanvas'),
+  spreadChartMessage: document.getElementById('spreadChartMessage'),
 };
 
 function fmtPct(v, digits = 4) {
@@ -145,7 +186,7 @@ function signClass(v) {
 // differs by exchange/coin (1h/4h/8h) — this converts to actual calendar days.
 function historyDays(row) {
   if (!row.intervalHours) return 0;
-  return (row.historyHours ?? row.periods * row.intervalHours) / 24;
+  return (row.periods * row.intervalHours) / 24;
 }
 
 // "190" -> "190 (63.3 дн.)"
@@ -166,6 +207,15 @@ function fmtPrice(v) {
   else if (abs >= 0.01) digits = 6;
   else digits = 8;
   return '$' + v.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+}
+
+// Same precision as fmtPrice, but with an explicit +/- sign in front of the
+// $ — used for a spread/difference where the sign itself is the point
+// (favorable vs. unfavorable), not just magnitude.
+function fmtSignedPrice(v) {
+  if (v === null || v === undefined || Number.isNaN(v)) return '—';
+  const sign = v > 0 ? '+' : v < 0 ? '-' : '';
+  return sign + fmtPrice(Math.abs(v));
 }
 
 // Compact notation for large USD figures ($850.4M / $18.3M / $46K) — OI values
@@ -302,8 +352,108 @@ function updateSortArrows() {
   els.mobileSortDir.textContent = state.sortDir === 'asc' ? '▲' : '▼';
 }
 
+// --- Futures-futures spread tab: filtering/sorting/rendering ----------------
+// Both legs are already normalized to a common hourly basis in lib/spreads.js,
+// so `periods` here always means hours, not "whatever this exchange's own
+// funding interval is" — the days conversion is a plain /24, no intervalHours.
+function spreadHistoryDays(row) {
+  return row.periods / 24;
+}
+
+function fmtSpreadPeriods(row) {
+  return `${row.periods} (${spreadHistoryDays(row).toFixed(1)} дн.)`;
+}
+
+function spreadRowMatchesStrategy(row) {
+  const minAvgApr = Number(els.spreadMinAvgApr.value);
+  const minRatio = Number(els.spreadMinPositiveRatio.value) / 100;
+  if (row.avgAprPct === null || row.avgAprPct < minAvgApr) return false;
+  if (row.positiveRatio === null || row.positiveRatio < minRatio) return false;
+  if (els.spreadNoNegatives.checked && (row.minAprPct === null || row.minAprPct < 0)) return false;
+  const maxRank = els.spreadMaxRank.value ? Number(els.spreadMaxRank.value) : null;
+  // Same exemption as the funding tab's rowMatchesStrategy — see its comment.
+  if (maxRank !== null && state.marketCapRankAvailable && (row.marketCapRank === null || row.marketCapRank > maxRank)) return false;
+  const minOi = els.spreadMinOi.value ? Number(els.spreadMinOi.value) * 1000 : null;
+  if (minOi !== null) {
+    if (row.shortOpenInterestUsd === null || row.shortOpenInterestUsd === undefined || row.shortOpenInterestUsd < minOi) return false;
+    if (row.longOpenInterestUsd === null || row.longOpenInterestUsd === undefined || row.longOpenInterestUsd < minOi) return false;
+  }
+  return true;
+}
+
+function getFilteredSpreadRows() {
+  const activeExchanges = new Set(
+    Array.from(document.querySelectorAll('.ex-filter:checked')).map((el) => el.value)
+  );
+  const search = els.search.value.trim().toUpperCase();
+  const minDays = Number(els.spreadMinDays.value);
+
+  return state.spreadRows.filter((row) => {
+    if (!activeExchanges.has(row.shortExchange) || !activeExchanges.has(row.longExchange)) return false;
+    if (search && !row.baseAsset.toUpperCase().includes(search)) return false;
+    if (state.showFavoritesOnly && !state.spreadFavorites.has(row.baseAsset)) return false;
+    // Same exemption as the funding table: a favorited coin stays visible
+    // here too, regardless of the strategy/threshold filters, until it's
+    // removed from favorites. Uses this tab's own favorites list, separate
+    // from the funding table's.
+    if (state.spreadFavorites.has(row.baseAsset)) return true;
+    if (spreadHistoryDays(row) < minDays) return false;
+    if (!spreadRowMatchesStrategy(row)) return false;
+    return true;
+  });
+}
+
+function sortSpreadRows(rows) {
+  return sortByKey(rows, state.spreadSortKey, state.spreadSortDir);
+}
+
+function updateSpreadSortArrows() {
+  document.querySelectorAll('#spreadTable th[data-key]').forEach((th) => {
+    const arrow = th.querySelector('.sort-arrow');
+    if (!arrow) return;
+    arrow.textContent = th.dataset.key === state.spreadSortKey ? (state.spreadSortDir === 'asc' ? '▲' : '▼') : '';
+  });
+  els.spreadMobileSortKey.value = state.spreadSortKey;
+  els.spreadMobileSortDir.textContent = state.spreadSortDir === 'asc' ? '▲' : '▼';
+}
+
+function renderSpreadTable() {
+  updateSpreadSortArrows();
+  const rows = sortSpreadRows(getFilteredSpreadRows());
+  els.spreadTbody.innerHTML = '';
+  els.spreadEmptyState.hidden = rows.length > 0;
+  els.spreadTable.hidden = rows.length === 0;
+
+  for (const row of rows) {
+    const tr = document.createElement('tr');
+    const isFav = state.spreadFavorites.has(row.baseAsset);
+
+    tr.innerHTML = `
+      <td class="cell-coin" data-label="Монета">
+        <button type="button" class="fav-star${isFav ? ' active' : ''}" data-symbol="${row.baseAsset}" aria-pressed="${isFav}" aria-label="${isFav ? 'Убрать из избранного' : 'В избранное'}">${isFav ? '★' : '☆'}</button>
+        <button type="button" class="coin-link" data-base="${row.baseAsset}" data-short-exchange="${row.shortExchange}" data-short-label="${row.shortExchangeLabel}" data-short-symbol="${row.shortSymbol}" data-short-interval="${row.shortIntervalHours ?? ''}" data-short-price="${row.shortPrice ?? ''}" data-long-exchange="${row.longExchange}" data-long-label="${row.longExchangeLabel}" data-long-symbol="${row.longSymbol}" data-long-interval="${row.longIntervalHours ?? ''}" data-long-price="${row.longPrice ?? ''}">${row.baseAsset}</button>
+      </td>
+      <td data-label="Ранг CMC*">${row.marketCapRank ?? '—'}</td>
+      <td class="cell-exchange" data-label="Шорт (биржа)">${row.shortExchangeLabel}</td>
+      <td class="${signClass(row.shortRate)}" data-label="Ставка шорт">${fmtPct(row.shortRate)}</td>
+      <td data-label="OI шорт">${fmtCompactUsd(row.shortOpenInterestUsd)}</td>
+      <td class="cell-exchange" data-label="Лонг (биржа)">${row.longExchangeLabel}</td>
+      <td class="${signClass(row.longRate)}" data-label="Ставка лонг">${fmtPct(row.longRate)}</td>
+      <td data-label="OI лонг">${fmtCompactUsd(row.longOpenInterestUsd)}</td>
+      <td class="${signClass(row.spreadAprPct)}" data-label="Спред APR">${fmtAprPct(row.spreadAprPct)}</td>
+      <td data-label="Периодов">${fmtSpreadPeriods(row)}</td>
+      <td data-label="% выигрышных">${fmtRatio(row.positiveRatio)}</td>
+      <td class="${signClass(row.minAprPct)}" data-label="Мин. спред APR">${fmtAprPct(row.minAprPct)}</td>
+      <td class="${signClass(row.avgAprPct)}" data-label="Ср. спред APR">${fmtAprPct(row.avgAprPct)}</td>
+    `;
+    els.spreadTbody.appendChild(tr);
+  }
+}
+
 function updateFavToggle() {
-  const count = state.favorites.size;
+  // Each tab has its own favorites list, so the count in the header reflects
+  // whichever tab is currently active rather than a combined total.
+  const count = (state.activeTab === 'spread' ? state.spreadFavorites : state.favorites).size;
   els.favToggle.textContent = `${state.showFavoritesOnly ? '★' : '☆'} Избранное${count ? ` (${count})` : ''}`;
   els.favToggle.classList.toggle('active', state.showFavoritesOnly);
   els.favToggle.setAttribute('aria-pressed', String(state.showFavoritesOnly));
@@ -312,6 +462,7 @@ function updateFavToggle() {
 function render() {
   updateFavToggle();
   renderFundingTable();
+  renderSpreadTable();
 }
 
 function renderFundingTable() {
@@ -381,6 +532,24 @@ async function loadData() {
     .join(' · ');
   els.errorBanner.hidden = !errorText;
   els.errorBanner.textContent = errorText;
+  // Same underlying per-exchange errors as /api/funding (both are views over
+  // the same cache), shown again here since the spread tab has its own banner.
+  els.spreadErrorBanner.hidden = !errorText;
+  els.spreadErrorBanner.textContent = errorText;
+
+  // Independent of /api/funding — a spread-fetch failure shouldn't block the
+  // funding table from rendering, or vice versa.
+  try {
+    const spreadRes = await fetch('/api/spreads');
+    if (spreadRes.ok) {
+      const spreadData = await spreadRes.json();
+      state.spreadRows = spreadData.rows || [];
+    }
+  } catch {
+    // Leaves state.spreadRows as whatever it was last cycle rather than
+    // blanking the tab over one failed request.
+  }
+
   render();
   return data;
 }
@@ -413,6 +582,19 @@ document.querySelectorAll('#table th[data-key]').forEach((th) => {
   });
 });
 
+document.querySelectorAll('#spreadTable th[data-key]').forEach((th) => {
+  th.addEventListener('click', () => {
+    const key = th.dataset.key;
+    if (state.spreadSortKey === key) {
+      state.spreadSortDir = state.spreadSortDir === 'asc' ? 'desc' : 'asc';
+    } else {
+      state.spreadSortKey = key;
+      state.spreadSortDir = 'desc';
+    }
+    render();
+  });
+});
+
 [
   els.search,
   els.minAvgApr,
@@ -422,12 +604,18 @@ document.querySelectorAll('#table th[data-key]').forEach((th) => {
   els.minOi,
   els.noNegatives,
   els.onlyMatch,
+  els.spreadMinAvgApr,
+  els.spreadMinPositiveRatio,
+  els.spreadMinDays,
+  els.spreadMaxRank,
+  els.spreadMinOi,
+  els.spreadNoNegatives,
 ].forEach((el) => el.addEventListener('input', render));
 
 // Filter presets for the funding ("Спот + шорт") tab — "medium" matches the
 // inputs' own HTML defaults, so it's also what a fresh page load starts on.
 const FILTER_PRESETS = {
-  light: { minAvgApr: 30, minPositiveRatio: 90, minDays: 7, maxRank: 1500, minOi: '', noNegatives: false, onlyMatch: true },
+  light: { minAvgApr: 50, minPositiveRatio: 50, minDays: 7, maxRank: 1000, minOi: '', noNegatives: false, onlyMatch: true },
   medium: { minAvgApr: 50, minPositiveRatio: 70, minDays: 15, maxRank: 500, minOi: '', noNegatives: false, onlyMatch: true },
   hard: { minAvgApr: 50, minPositiveRatio: 90, minDays: 30, maxRank: 300, minOi: 300, noNegatives: false, onlyMatch: true },
 };
@@ -480,6 +668,7 @@ els.deselectAllExchanges.addEventListener('click', () => setAllExchangeFilters(f
 const dropdowns = [
   { container: els.exDropdown, toggle: els.exDropdownToggle, panel: els.exDropdownPanel },
   { container: els.filtersDropdown, toggle: els.filtersDropdownToggle, panel: els.filtersDropdownPanel },
+  { container: els.spreadFiltersDropdown, toggle: els.spreadFiltersDropdownToggle, panel: els.spreadFiltersDropdownPanel },
 ];
 
 function setDropdownOpen(dropdown, open) {
@@ -528,6 +717,32 @@ els.mobileSortDir.addEventListener('click', () => {
   state.sortDir = state.sortDir === 'asc' ? 'desc' : 'asc';
   render();
 });
+
+els.spreadMobileSortKey.addEventListener('change', () => {
+  state.spreadSortKey = els.spreadMobileSortKey.value;
+  render();
+});
+
+els.spreadMobileSortDir.addEventListener('click', () => {
+  state.spreadSortDir = state.spreadSortDir === 'asc' ? 'desc' : 'asc';
+  render();
+});
+
+// --- Tab switching (spot+short funding table vs. futures-futures spread) ---
+function setActiveTab(tab) {
+  state.activeTab = tab;
+  els.fundingTabBtn.classList.toggle('active', tab === 'funding');
+  els.spreadTabBtn.classList.toggle('active', tab === 'spread');
+  els.fundingTabPanel.hidden = tab !== 'funding';
+  els.spreadTabPanel.hidden = tab !== 'spread';
+  els.filtersDropdown.hidden = tab !== 'funding';
+  els.spreadFiltersDropdown.hidden = tab !== 'spread';
+  updateFavToggle();
+  closeAllDropdowns();
+}
+
+els.fundingTabBtn.addEventListener('click', () => setActiveTab('funding'));
+els.spreadTabBtn.addEventListener('click', () => setActiveTab('spread'));
 
 els.refreshBtn.addEventListener('click', async () => {
   const originalLabel = els.refreshBtn.textContent;
@@ -703,8 +918,7 @@ function updateAprWindowStats() {
 
   const avgRate = windowed.reduce((sum, h) => sum + h.rate, 0) / windowed.length;
   const positiveRatio = windowed.filter((h) => h.rate > 0).length / windowed.length;
-  const historyHours = windowed.reduce((sum, h) => sum + (h.intervalHours || state.chartIntervalHours), 0);
-  const avgAprPct = annualizedPctClient(avgRate, historyHours / windowed.length);
+  const avgAprPct = annualizedPctClient(avgRate, state.chartIntervalHours);
 
   els.chartWindowApr.textContent = fmtAprPct(avgAprPct);
   els.chartWindowApr.className =
@@ -1018,7 +1232,6 @@ function clearOrderBookResult() {
   els.orderBookStatus.hidden = true;
   els.orderBookStatus.textContent = '';
   els.orderBookFuturesExchange.textContent = '';
-  els.orderBookFuturesPriceLabel.textContent = 'Средняя цена продажи шорта';
   els.orderBookFuturesPrice.textContent = '—';
   els.orderBookFuturesPrice.classList.remove('positive', 'negative');
   els.orderBookSpotExchange.textContent = '';
@@ -1027,8 +1240,6 @@ function clearOrderBookResult() {
   els.orderBookPnl.textContent = '—';
   els.orderBookPnl.classList.remove('positive', 'negative');
   els.orderBookPnlNote.textContent = '';
-  els.orderBookModeNote.textContent = '';
-  els.orderBookModeNote.hidden = true;
 }
 
 async function checkOrderBook() {
@@ -1070,23 +1281,10 @@ async function checkOrderBook() {
     if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
 
     state.orderBookResult = data;
-    const isIndicativeQuote = data.futuresPricingMode === 'indicative-rfq';
-    els.orderBookFuturesExchange.textContent = `${row.exchangeLabel} · ${row.symbol}${isIndicativeQuote ? ' · RFQ' : ''}`;
-    els.orderBookFuturesPriceLabel.textContent = isIndicativeQuote
-      ? 'Ориентировочная цена продажи шорта'
-      : 'Средняя цена продажи шорта';
+    els.orderBookFuturesExchange.textContent = `${row.exchangeLabel} · ${row.symbol}`;
     els.orderBookFuturesPrice.textContent = fmtPrice(data.futuresAveragePrice);
     els.orderBookSpotExchange.textContent = `${venue.name} · ${row.baseAsset}/${venue.quote}`;
     els.orderBookSpotPrice.textContent = fmtPrice(data.spotAveragePrice);
-
-    if (isIndicativeQuote) {
-      const quoteTime = data.futuresQuoteUpdatedAt ? new Date(data.futuresQuoteUpdatedAt) : null;
-      const updatedText = quoteTime && Number.isFinite(quoteTime.getTime())
-        ? ` Котировка обновлена: ${quoteTime.toLocaleString()}.`
-        : '';
-      els.orderBookModeNote.textContent = `Variational не публикует стакан: цена взята из ориентировочной RFQ-котировки${data.futuresQuoteTier ? ` (${data.futuresQuoteTier}, размерный уровень в USDC)` : ''}. Точная цена исполнения может отличаться.${updatedText}`;
-      els.orderBookModeNote.hidden = false;
-    }
 
     const fullyFilled = data.futuresComplete && data.spotComplete;
     if (fullyFilled && data.spotAveragePrice > data.futuresAveragePrice) {
@@ -1101,7 +1299,7 @@ async function checkOrderBook() {
       const sign = pnlUsdt > 0 ? '+' : '';
       els.orderBookPnl.textContent = `${sign}${pnlUsdt.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USDT`;
       if (pnlClass) els.orderBookPnl.classList.add(pnlClass);
-      els.orderBookPnlNote.textContent = `На объём ${data.baseQuantity.toLocaleString('en-US', { maximumFractionDigits: 8 })} ${row.baseAsset}${isIndicativeQuote ? '; оценка по RFQ-котировке' : ''}`;
+      els.orderBookPnlNote.textContent = `На объём ${data.baseQuantity.toLocaleString('en-US', { maximumFractionDigits: 8 })} ${row.baseAsset}`;
     } else {
       els.orderBookPnl.textContent = 'Недостаточно глубины';
       els.orderBookPnlNote.textContent = 'Расчёт доступен, когда оба стакана покрывают весь объём.';
@@ -1162,6 +1360,174 @@ function openCoinChart(row) {
   loadSpotVenues(row.baseAsset, row.price, sessionId);
 }
 
+// --- Spread pair funding-history chart popup (click a coin name in the
+// futures-futures tab) — one canvas, two overlaid line series (short leg's
+// exchange vs. long leg's exchange), so the two rates that make up the
+// spread can be compared visually over the same 30-day window. Plotted on a
+// shared real-time x-axis (not by index) since the two legs' exchanges
+// usually settle on different intervals (e.g. 1h vs 8h) and so have very
+// different point counts/spacing.
+const SPREAD_CHART_COLORS = { short: '#3ddc97', long: '#5b8dee' };
+
+function drawSpreadPairChart(shortHistory, longHistory) {
+  const canvas = els.spreadChartCanvas;
+  const ctx = canvas.getContext('2d');
+  const cssWidth = canvas.clientWidth || canvas.width;
+  const H = 320;
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = cssWidth * dpr;
+  canvas.height = H * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  const W = cssWidth;
+  const padL = 56;
+  const padR = 12;
+  const padT = 14;
+  const padB = 28;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+
+  ctx.clearRect(0, 0, W, H);
+
+  const series = [shortHistory, longHistory].filter((s) => s && s.length);
+  if (series.length === 0) return;
+
+  const allTimes = series.flatMap((s) => s.map((h) => h.time));
+  const minTime = Math.min(...allTimes);
+  const maxTime = Math.max(...allTimes);
+
+  const allRates = series.flatMap((s) => s.map((h) => h.rate * 100));
+  const maxAbs = Math.max(0.001, ...allRates.map((r) => Math.abs(r)));
+  const yMax = maxAbs * 1.15;
+  const yMin = -yMax;
+
+  const xFor = (t) => (maxTime === minTime ? padL + plotW / 2 : padL + (plotW * (t - minTime)) / (maxTime - minTime));
+  const yFor = (r) => padT + plotH * (1 - (r - yMin) / (yMax - yMin));
+  const zeroY = yFor(0);
+
+  // grid + y-axis labels
+  ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+  ctx.fillStyle = '#8a90a0';
+  ctx.font = '11px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'middle';
+  const ySteps = 4;
+  for (let i = -ySteps; i <= ySteps; i++) {
+    const v = (yMax / ySteps) * i;
+    const y = yFor(v);
+    ctx.beginPath();
+    ctx.moveTo(padL, y);
+    ctx.lineTo(W - padR, y);
+    ctx.stroke();
+    ctx.fillText(v.toFixed(3) + '%', padL - 8, y);
+  }
+
+  // zero line, emphasized
+  ctx.strokeStyle = 'rgba(255,255,255,0.25)';
+  ctx.beginPath();
+  ctx.moveTo(padL, zeroY);
+  ctx.lineTo(W - padR, zeroY);
+  ctx.stroke();
+
+  function drawLine(history, color) {
+    if (!history || history.length === 0) return;
+    ctx.beginPath();
+    history.forEach((h, i) => {
+      const x = xFor(h.time);
+      const y = yFor(h.rate * 100);
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    });
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.75;
+    ctx.stroke();
+
+    const last = history[history.length - 1];
+    ctx.beginPath();
+    ctx.arc(xFor(last.time), yFor(last.rate * 100), 3, 0, Math.PI * 2);
+    ctx.fillStyle = color;
+    ctx.fill();
+  }
+
+  drawLine(shortHistory, SPREAD_CHART_COLORS.short);
+  drawLine(longHistory, SPREAD_CHART_COLORS.long);
+
+  // x-axis date labels (first, middle, last of the overall time range)
+  ctx.fillStyle = '#8a90a0';
+  ctx.textBaseline = 'top';
+  [minTime, (minTime + maxTime) / 2, maxTime].forEach((t, i) => {
+    const x = xFor(t);
+    const d = new Date(t);
+    const label = d.toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit' });
+    ctx.textAlign = i === 0 ? 'left' : i === 2 ? 'right' : 'center';
+    ctx.fillText(label, x, H - padB + 6);
+  });
+}
+
+function closeSpreadChart() {
+  els.spreadChartOverlay.hidden = true;
+}
+
+async function loadSpreadPairChart(data) {
+  els.spreadChartMessage.hidden = true;
+  els.spreadChartBody.hidden = false;
+  els.spreadChartCanvas.getContext('2d').clearRect(0, 0, els.spreadChartCanvas.width, els.spreadChartCanvas.height);
+
+  const fetchLeg = async (exchange, symbol, intervalHours) => {
+    const params = new URLSearchParams({ exchange, symbol });
+    if (intervalHours) params.set('intervalHours', intervalHours);
+    const res = await fetch(`/api/history?${params.toString()}`);
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+    return json.history || [];
+  };
+
+  try {
+    const [shortHistory, longHistory] = await Promise.all([
+      fetchLeg(data.shortExchange, data.shortSymbol, data.shortIntervalHours),
+      fetchLeg(data.longExchange, data.longSymbol, data.longIntervalHours),
+    ]);
+
+    if (shortHistory.length === 0 && longHistory.length === 0) {
+      els.spreadChartBody.hidden = true;
+      els.spreadChartMessage.hidden = false;
+      els.spreadChartMessage.textContent = 'Нет данных по истории фандинга за последние 30 дней.';
+      return;
+    }
+
+    drawSpreadPairChart(shortHistory, longHistory);
+  } catch (err) {
+    els.spreadChartBody.hidden = true;
+    els.spreadChartMessage.hidden = false;
+    els.spreadChartMessage.textContent = 'Не удалось загрузить историю: ' + (err.message || err);
+  }
+}
+
+function openSpreadChart(data) {
+  els.spreadChartOverlay.hidden = false;
+  els.spreadChartTitle.textContent = `${data.baseAsset} — ставка фандинга за 30 дней`;
+  els.spreadChartSubtitle.textContent = `${data.shortLabel} (шорт) · ${data.shortSymbol}  vs  ${data.longLabel} (лонг) · ${data.longSymbol}`;
+  els.spreadChartLegend.innerHTML = `
+    <span><span class="dot" style="background:${SPREAD_CHART_COLORS.short}"></span>${data.shortLabel} — шорт</span>
+    <span><span class="dot" style="background:${SPREAD_CHART_COLORS.long}"></span>${data.longLabel} — лонг</span>
+  `;
+
+  els.spreadChartShortPrice.textContent = fmtPrice(data.shortPrice);
+  els.spreadChartLongPrice.textContent = fmtPrice(data.longPrice);
+
+  // "In your favor" for this short+long pair means the short leg (sold, cash
+  // in) fetched more than the long leg (bought, cash out) cost right now —
+  // shortPrice - longPrice > 0. The opposite sign means the entry basis is
+  // currently working against you.
+  const hasBothPrices = data.shortPrice !== null && data.longPrice !== null;
+  const priceSpread = hasBothPrices ? data.shortPrice - data.longPrice : null;
+  els.spreadChartPriceSpread.textContent = fmtSignedPrice(priceSpread);
+  els.spreadChartPriceSpread.classList.toggle('positive', priceSpread !== null && priceSpread > 0);
+  els.spreadChartPriceSpread.classList.toggle('negative', priceSpread !== null && priceSpread < 0);
+
+  loadSpreadPairChart(data);
+}
+
 els.tbody.addEventListener('click', (e) => {
   const starBtn = e.target.closest('.fav-star');
   if (starBtn) {
@@ -1189,6 +1555,39 @@ els.favToggle.addEventListener('click', () => {
   render();
 });
 
+els.spreadTbody.addEventListener('click', (e) => {
+  const starBtn = e.target.closest('.fav-star');
+  if (starBtn) {
+    const symbol = starBtn.dataset.symbol;
+    if (state.spreadFavorites.has(symbol)) {
+      state.spreadFavorites.delete(symbol);
+      removeFavorite('spread', symbol);
+    } else {
+      state.spreadFavorites.add(symbol);
+      addFavorite('spread', symbol);
+    }
+    render();
+    return;
+  }
+
+  const btn = e.target.closest('.coin-link');
+  if (!btn) return;
+  const d = btn.dataset;
+  openSpreadChart({
+    baseAsset: d.base,
+    shortExchange: d.shortExchange,
+    shortSymbol: d.shortSymbol,
+    shortIntervalHours: d.shortInterval,
+    shortLabel: d.shortLabel,
+    shortPrice: d.shortPrice === '' ? null : Number(d.shortPrice),
+    longExchange: d.longExchange,
+    longSymbol: d.longSymbol,
+    longIntervalHours: d.longInterval,
+    longLabel: d.longLabel,
+    longPrice: d.longPrice === '' ? null : Number(d.longPrice),
+  });
+});
+
 document.querySelectorAll('.apr-window-btn').forEach((btn) => {
   btn.addEventListener('click', () => {
     state.aprWindowDays = Number(btn.dataset.window);
@@ -1207,12 +1606,18 @@ els.orderBookSize.addEventListener('input', () => {
 els.chartOverlay.addEventListener('click', (e) => {
   if (e.target === els.chartOverlay) closeChart();
 });
+els.spreadChartClose.addEventListener('click', closeSpreadChart);
+els.spreadChartOverlay.addEventListener('click', (e) => {
+  if (e.target === els.spreadChartOverlay) closeSpreadChart();
+});
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && !els.chartOverlay.hidden) closeChart();
+  if (e.key === 'Escape' && !els.spreadChartOverlay.hidden) closeSpreadChart();
 });
 
 loadFavorites().then((favorites) => {
-  state.favorites = favorites;
+  state.favorites = favorites.funding;
+  state.spreadFavorites = favorites.spread;
   render();
 });
 loadData();

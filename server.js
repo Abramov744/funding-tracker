@@ -63,10 +63,14 @@ app.get('/api/guest-logins', auth.requireOwner, (req, res) => {
   res.json({ count: entries.length, entries });
 });
 
-// Favorited coins are shared server-side; lib/cache.js force-includes these
-// symbols in history fetching regardless of current-rate ranking.
+// Favorited coins (by base asset) are shared server-side, not per-browser —
+// lib/cache.js uses these lists to force those coins into every exchange's
+// history-fetch candidates regardless of current-rate ranking, so "add to
+// favorites" also means "always keep monitoring this coin". Kept as one list
+// per tab (funding/spread) since starring a coin on one table isn't meant to
+// affect the other.
 function favoritesPayload() {
-  return { funding: favorites.list() };
+  return { funding: favorites.list('funding'), spread: favorites.list('spread') };
 }
 
 app.get('/api/favorites', (req, res) => {
@@ -74,13 +78,11 @@ app.get('/api/favorites', (req, res) => {
 });
 
 app.post('/api/favorites/:tab/:baseAsset', (req, res) => {
-  if (req.params.tab !== 'funding') return res.sendStatus(404);
   favorites.add(req.params.tab, req.params.baseAsset);
   res.json(favoritesPayload());
 });
 
 app.delete('/api/favorites/:tab/:baseAsset', (req, res) => {
-  if (req.params.tab !== 'funding') return res.sendStatus(404);
   favorites.remove(req.params.tab, req.params.baseAsset);
   res.json(favoritesPayload());
 });
@@ -98,6 +100,21 @@ app.get('/api/funding', (req, res) => {
     // 1500" from "CoinGecko itself is unreachable right now" — every row's
     // marketCapRank reads null in both cases, but only the first should
     // count against it in the "макс. ранг" filter.
+    marketCapRankAvailable: marketcap.isUsable(),
+  });
+});
+
+// Futures-futures funding-rate spread tab: long one exchange's perp, short
+// another's on the same coin — delta-neutral, no spot leg. Computed as a
+// derived pass over the same cache (lib/spreads.js), so it shares
+// updatedAt/refreshing/errors with /api/funding rather than tracking its own.
+app.get('/api/spreads', (req, res) => {
+  const state = cache.getState();
+  res.json({
+    updatedAt: state.updatedAt,
+    refreshing: state.refreshing,
+    errors: state.errors,
+    rows: state.spreadRows,
     marketCapRankAvailable: marketcap.isUsable(),
   });
 });
