@@ -615,10 +615,24 @@ footer {
   background: #0c0e12;
   padding: 8px 14px;
   font-size: 13px;
+  cursor: pointer;
+}
+
+.spot-row:has(input:checked) {
+  background: var(--panel);
+  box-shadow: inset 3px 0 var(--accent);
 }
 
 .spot-exchange {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   color: var(--text);
+}
+
+.spot-exchange input {
+  margin: 0;
+  accent-color: var(--accent);
 }
 
 .spot-price {

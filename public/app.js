@@ -939,16 +939,16 @@ async function loadAprTrend(row) {
   }
 }
 
-function spotRowHtml(v, refPrice, highlightCheaperSpotPrices) {
+function spotRowHtml(v, index, refPrice, highlightCheaperSpotPrices) {
   // v.quote is omitted server-side when it isn't a real ticker (DEX pools often
   // report their quote token as a raw contract address instead of e.g. "USDT").
   const quote = v.quote ? ` <span class="muted">${v.quote}</span>` : '';
   const cheaperThanFuture = highlightCheaperSpotPrices && Number(v.price) < refPrice;
   return `
-    <div class="spot-row">
-      <span class="spot-exchange">${v.name}</span>
+    <label class="spot-row">
+      <span class="spot-exchange"><input type="radio" name="chartSpotVenue" value="${index}"${index === 0 ? ' checked' : ''}> ${v.name}</span>
       <span class="spot-price${cheaperThanFuture ? ' positive' : ''}">${fmtPrice(v.price)}${quote}</span>
-    </div>
+    </label>
   `;
 }
 
@@ -996,12 +996,11 @@ async function loadSpotVenues(baseAsset, refPrice, sessionId) {
     }
 
     state.chartSpotVenues = data.venues;
-    els.orderBookTarget.textContent = `Спот: ${data.venues[0].name} — минимальная цена в списке.`;
-    els.orderBookCheckBtn.disabled = false;
     const highlightCheaperSpotPrices = highlightSpotAndFuturesPrices(data.venues, refPrice);
     els.spotList.innerHTML = data.venues
-      .map((venue) => spotRowHtml(venue, refPrice, highlightCheaperSpotPrices))
+      .map((venue, index) => spotRowHtml(venue, index, refPrice, highlightCheaperSpotPrices))
       .join('');
+    updateOrderBookVenue();
   } catch (err) {
     if (sessionId !== state.chartSessionId || els.chartOverlay.hidden) return;
     state.chartSpotVenues = [];
@@ -1031,9 +1030,26 @@ function clearOrderBookResult() {
   els.orderBookModeNote.hidden = true;
 }
 
+function selectedSpotVenue() {
+  const selected = els.spotList.querySelector('input[name="chartSpotVenue"]:checked');
+  return state.chartSpotVenues[selected?.value];
+}
+
+function updateOrderBookVenue() {
+  const venue = selectedSpotVenue();
+  if (!venue) return;
+  state.orderBookRequestId += 1;
+  state.orderBookChecking = false;
+  clearOrderBookResult();
+  els.orderBookSize.disabled = false;
+  els.orderBookCheckBtn.disabled = false;
+  els.orderBookCheckBtn.textContent = 'Проверить стакан';
+  els.orderBookTarget.textContent = `Спот: ${venue.name} · ${state.chartRow.baseAsset}/${venue.quote}`;
+}
+
 async function checkOrderBook() {
   const row = state.chartRow;
-  const venue = state.chartSpotVenues[0];
+  const venue = selectedSpotVenue();
   const sizeUsdt = Number(els.orderBookSize.value);
   if (!row || !venue || state.orderBookChecking) return;
   if (!Number.isFinite(sizeUsdt) || sizeUsdt <= 0) {
@@ -1125,7 +1141,7 @@ async function checkOrderBook() {
     if (requestId === state.orderBookRequestId && sessionId === state.chartSessionId && !els.chartOverlay.hidden) {
       state.orderBookChecking = false;
       els.orderBookSize.disabled = false;
-      els.orderBookCheckBtn.disabled = state.chartSpotVenues.length === 0;
+      els.orderBookCheckBtn.disabled = !selectedSpotVenue();
       els.orderBookCheckBtn.textContent = 'Проверить стакан';
     }
   }
@@ -1198,6 +1214,7 @@ document.querySelectorAll('.apr-window-btn').forEach((btn) => {
 });
 
 els.chartClose.addEventListener('click', closeChart);
+els.spotList.addEventListener('change', updateOrderBookVenue);
 els.orderBookCheckBtn.addEventListener('click', checkOrderBook);
 els.orderBookSize.addEventListener('input', () => {
   if (state.orderBookChecking) return;
