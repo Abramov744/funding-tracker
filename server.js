@@ -182,6 +182,21 @@ app.get('/api/spot-prices', async (req, res) => {
   }
 });
 
+app.get('/api/entry-spreads/:base', auth.requireOwner, async (req, res) => {
+  const base = req.params.base.toUpperCase();
+  if (!/^[A-Z0-9]{1,20}$/.test(base) || !favorites.hasAny(base)) {
+    return res.status(404).json({ error: 'Монета отсутствует в избранном.' });
+  }
+  const sizeUsdt = 300;
+  const markets = cache.getState().rows.filter((row) => row.baseAsset === base);
+  try {
+    const pairs = await orderBooks.scanEntrySpreads(base, markets, sizeUsdt);
+    return res.json({ base, sizeUsdt, pairs });
+  } catch (error) {
+    return res.status(502).json({ error: error.message || String(error) });
+  }
+});
+
 app.post('/api/orderbook-check', async (req, res) => {
   const {
     futuresExchange,
