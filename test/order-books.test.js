@@ -364,6 +364,18 @@ async function main() {
   assert(xtFuturesUrl.includes('symbol=btc-usdt&level=200'), 'XT.COM requests its public futures order book');
   assert(xtSpotUrl.includes('symbol=btc_usdt&limit=100'), 'XT.COM requests its public spot order book');
 
+  const upVenues = await getSpotVenuePrices('UP');
+  assert(!upVenues.some((venue) => venue.id === 'xt'), 'exclude Superform UP spot from the Unitas popup');
+  const { rejects } = require('node:assert/strict');
+  await rejects(checkOrderBook({
+    futuresExchange: 'xt',
+    futuresSymbol: 'UP_USDT',
+    spotExchangeId: 'xt.com',
+    base: 'UP',
+    quote: 'USDT',
+    sizeUsdt: 100,
+  }), /Superform.*Unitas/);
+
   console.log('ALL PASS');
 }
 
